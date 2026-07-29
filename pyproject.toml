@@ -1,0 +1,110 @@
+[project]
+name = "tyin"
+version = "2.0.0"
+description = "Независимый кредитный AI-советник для рынка Казахстана"
+requires-python = ">=3.13"
+
+# Версии сверены с PyPI на дату сборки. Точные пины — в uv.lock;
+# здесь нижние границы, чтобы обновления не требовали правки двух файлов.
+dependencies = [
+    "fastapi>=0.141.1",
+    "uvicorn[standard]>=0.52.0",
+    "pydantic>=2.13.4",
+    "pydantic-settings>=2.14.2",
+    "sqlalchemy>=2.0.51",
+    "asyncpg>=0.31.0",
+    "alembic>=1.18.5",
+    "redis>=8.0.1",
+    "langgraph>=1.2.10",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "openai>=2.50.0",
+    "structlog>=26.1.0",
+    "opentelemetry-sdk>=1.40.0",
+    "opentelemetry-instrumentation-fastapi>=0.61b0",
+    "httpx>=0.28.1",
+    "pyyaml>=6.0.3",
+]
+
+[project.optional-dependencies]
+worker = [
+    "playwright>=1.58.0",
+    "selectolax>=0.3.30",  # в 30-50 раз быстрее BeautifulSoup на больших страницах
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.0.0",
+    "pytest-cov>=6.0.0",
+    "hypothesis>=6.163.0",
+    "testcontainers[postgres,redis]>=4.9.0",
+    "ruff>=0.16.0",
+    "mypy>=2.3.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tyin"]
+
+# ── Тесты ────────────────────────────────────────────────────────────────────
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q --strict-markers --strict-config"
+asyncio_mode = "auto"
+markers = [
+    "integration: требует Postgres и Redis",
+    "calibration: сверка расчётов с публикуемыми банками значениями",
+    "eval: оценка качества LLM, требует API-ключ",
+]
+
+# ── Линтер ───────────────────────────────────────────────────────────────────
+[tool.ruff]
+line-length = 90
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W",     # pycodestyle, pyflakes
+    "I",               # isort
+    "N",               # pep8-naming
+    "UP",              # pyupgrade
+    "B",               # bugbear
+    "C4",              # comprehensions
+    "SIM",             # simplify
+    "RUF",
+    "ASYNC",           # блокирующие вызовы в async — главный баг legacy (AUDIT 1.8)
+    "S",               # bandit: утечки секретов, голые except
+    "DTZ",             # naive datetime (AUDIT 3.10)
+    "ANN",             # обязательные аннотации
+    "TRY",             # except без логирования (AUDIT 3.9)
+]
+ignore = ["ANN401"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "ANN"]          # assert в тестах — это норма
+"src/tyin/core/*" = []                # ядро проверяется без послаблений
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+# ── Типы ─────────────────────────────────────────────────────────────────────
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+disallow_any_explicit = false
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["tyin.core.*"]
+# Ядро расчётов — единственный слой без единого Any:
+# ошибка в типах здесь означает ошибку в деньгах.
+disallow_any_expr = true
+
+[tool.coverage.report]
+fail_under = 90
+exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "raise NotImplementedError"]

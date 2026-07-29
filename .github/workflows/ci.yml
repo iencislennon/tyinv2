@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Ядро расчётов не требует ни Postgres, ни сети, ни API-ключей —
+  # выносим в отдельную быструю job, чтобы ошибка в деньгах падала за 30 секунд.
+  core:
+    name: Ядро расчётов
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --group dev
+      - run: uv run ruff check src tests
+      - run: uv run ruff format --check src tests
+      - run: uv run mypy src
+      - run: uv run pytest tests/test_core.py -v
+
+  integration:
+    name: Интеграционные тесты
+    runs-on: ubuntu-latest
+    needs: core
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: tyin
+          POSTGRES_PASSWORD: tyin
+          POSTGRES_DB: tyin
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tyin" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+    env:
+      DATABASE_URL: postgresql+asyncpg://tyin:tyin@localhost:5432/tyin
+      REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with: { enable-cache: true }
+      - run: uv sync --group dev
+      - run: uv run alembic upgrade head
+      - run: uv run pytest -m "not eval" --cov=tyin --cov-report=term-missing
+
+  evals:
+    name: Оценка качества агентов
+    runs-on: ubuntu-latest
+    needs: core
+    # Стоит денег, поэтому только на PR в main и по метке.
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with: { enable-cache: true }
+      - run: uv sync --group dev
+      - name: Golden set
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        # Регрессия качества блокирует мерж. В legacy тестов не было вовсе,
+        # поэтому промпты нельзя было менять уверенно (AUDIT 2.12, 3.5).
+        run: uv run pytest -m eval --eval-report=evals/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: evals/report.json
